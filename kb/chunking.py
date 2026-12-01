@@ -17,7 +17,7 @@ import re
 from .crawl import load_pages
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
-_FENCE = re.compile(r"^```")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def fixed_chunks(page: dict, size: int = 1200, overlap: int = 200) -> list[dict]:
@@ -45,8 +45,61 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    chunks = []
+    path = []
+    blocks = []
+    lines = []
+    fence = None
+
+    def finish_block():
+        text = "\n".join(lines).strip("\n")
+        if text.strip():
+            blocks.append(text)
+        lines.clear()
+
+    def finish_section():
+        finish_block()
+        breadcrumb = " > ".join([page["title"], *(title for _, title in path)])
+        pieces = []
+        chars = 0
+        for block in blocks:
+            if pieces and chars + 2 + len(block) > max_chars:
+                emit(breadcrumb, pieces)
+                pieces.clear()
+                chars = 0
+            chars += len(block) + (2 if pieces else 0)
+            pieces.append(block)
+        if pieces:
+            emit(breadcrumb, pieces)
+        blocks.clear()
+
+    def emit(breadcrumb, pieces):
+        text = breadcrumb + "\n\n" + "\n\n".join(pieces)
+        chunks.append(_chunk(page, len(chunks), breadcrumb, text))
+
+    for line in page["markdown"].splitlines():
+        marker = _FENCE.match(line)
+        if fence is not None:
+            lines.append(line)
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not line[marker.end():].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            lines.append(line)
+        elif heading := _HEADING.match(line):
+            finish_section()
+            level = len(heading[1])
+            while path and path[-1][0] >= level:
+                path.pop()
+            if level > 1:
+                path.append((level, heading[2].strip()))
+        elif line.strip():
+            lines.append(line)
+        else:
+            finish_block()
+    finish_section()
+    return chunks
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

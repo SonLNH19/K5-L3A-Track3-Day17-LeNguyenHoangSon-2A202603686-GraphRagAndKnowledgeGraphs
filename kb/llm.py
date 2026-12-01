@@ -117,7 +117,7 @@ def _load_cache() -> dict[str, dict]:
     if _cache is None:
         _cache = {}
         if _CACHE_FILE.exists():
-            for line in _CACHE_FILE.read_text().splitlines():
+            for line in _CACHE_FILE.read_text(encoding="utf-8").splitlines():
                 try:
                     row = json.loads(line)
                     _cache[row["key"]] = row
@@ -132,7 +132,7 @@ def _cache_key(model: str, system: str, prompt: str, max_tokens: int) -> str:
 
 
 # ------------------------------------------------------------------------ providers
-THINKING_FLOOR = int(os.getenv("LLM_MIN_MAX_TOKENS", "2048"))
+THINKING_FLOOR = int(os.getenv("LLM_MIN_MAX_TOKENS", "8192"))
 
 
 def _anthropic(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
@@ -174,10 +174,13 @@ def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str,
     client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
     resp = client.chat.completions.create(
         # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
-        model=model, max_completion_tokens=max_tokens,
+        model=model, max_completion_tokens=max(max_tokens, THINKING_FLOOR),
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
     u = resp.usage
-    return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
+    text = resp.choices[0].message.content or ""
+    if not text.strip():
+        raise ValueError(f"OpenAI returned empty content (finish_reason={resp.choices[0].finish_reason})")
+    return text, u.prompt_tokens, u.completion_tokens
 
 
 def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
@@ -269,7 +272,7 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         row = {"key": key, "text": text, "in": tin, "out": tout, "sec": round(sec, 2)}
         with _lock:
             cache[key] = row
-            with _CACHE_FILE.open("a") as f:
+            with _CACHE_FILE.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return text
 
